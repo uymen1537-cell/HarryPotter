@@ -21,6 +21,22 @@ from aiogram.types import (
 )
 import aiosqlite
 from dotenv import load_dotenv
+import contextlib  # faylning eng tepasidagi importlar qatoriga qo'shing
+import os
+from aiohttp import web
+
+HEARTBEAT_CHAT_ID = 8351123366
+HEARTBEAT_INTERVAL_SECONDS = 3600  # 1 soat
+
+
+async def heartbeat_loop(bot: Bot) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+        with contextlib.suppress(Exception):
+            await bot.send_message(
+                chat_id=HEARTBEAT_CHAT_ID,
+                text="Men uhlab qolmadim",
+            )
 
 load_dotenv()
 
@@ -931,9 +947,30 @@ async def lookup_by_code(message: Message, db: Database, config: Config) -> None
             f"📝 {description}"
         ),
     )
+async def start_web_server() -> web.AppRunner:
+    app = web.Application()
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    async def index(_request):
+        return web.FileResponse(os.path.join(base_dir, "index.html"))
+
+    async def style(_request):
+        return web.FileResponse(os.path.join(base_dir, "style.css"))
+
+    app.router.add_get("/", index)
+    app.router.add_get("/style.css", style)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    logging.info(f"Web server {port}-portda ishga tushdi")
+    return runner
 
 
-# ================= MAIN =================
+# ============= MAIN =============
+# ============= MAIN =============
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     config = load_config()
@@ -948,7 +985,16 @@ async def main() -> None:
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
 
-    await dp.start_polling(bot, db=db, config=config)
+    runner = await start_web_server()
+    heartbeat_task = asyncio.create_task(heartbeat_loop(bot))
+    try:
+        await dp.start_polling(bot, db=db, config=config)
+    finally:
+        heartbeat_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+        await runner.cleanup()
+        await bot.session.close()
 
 
 if __name__ == "__main__":
